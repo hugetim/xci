@@ -25,7 +25,7 @@ curl -sSfLO https://epoch.ai/data/benchmark_data.zip && unzip -q benchmark_data.
 python xci.py data/epoch_capabilities_index out
 ```
 
-Since v0.1.2, the fit samples with Epoch's own procedure (`eci.bayesian._sample` in eci-public): PyMC's NUTS, a short pilot run, then runs with a dense mass matrix estimated from the pilot, with more draws until Epoch's convergence checks pass. A fit takes about 15 minutes on 2 cores. To refit new data, `--init-from` starts each pilot chain at its own posterior draw of an earlier fit. `--sampler nutpie` keeps the sampling of v0.1 and v0.1.1 (nutpie, low-rank mass matrix, 2,000 draws).
+Since v0.1.2, the fit samples with Epoch's own procedure (`eci.bayesian._sample` in eci-public): PyMC's NUTS, a short pilot run, then runs with a dense mass matrix estimated from the pilot, with more draws until Epoch's convergence checks pass. A fit takes about 15 minutes on 2 cores. `--min-draws` (since v0.1.3) starts the draw ladder higher, for smaller Monte Carlo error. To refit new data, `--init-from` starts each pilot chain at its own posterior draw of an earlier fit. `--sampler nutpie` keeps the sampling of v0.1 and v0.1.1 (nutpie, low-rank mass matrix, 2,000 draws).
 
 Outputs in `out/`: `eci.csv` (ECI by model, with 90% intervals), `edi.csv` (difficulty, slope, σ_b and τ_b by benchmark), `hyper.json`, `diagnostics.json` (convergence against Epoch's checks and the SHA-256 of the fit input) and `draws.npz` (posterior draws).
 

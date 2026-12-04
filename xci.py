@@ -25,7 +25,8 @@ flatten out before the data stop pulling.
 Sampling (v0.1.2): Epoch's own procedure (eci.bayesian._sample), PyMC NUTS with 4 chains: a pilot run with a diagonal
 mass matrix (1,000 tuning, 1,000 draws), then runs with a dense mass matrix estimated from the pilot's draws, each chain
 starting at its own pilot draw (500 tuning; 1,000 draws, raised until the checks pass, up to 16,000), and if those
-never pass, runs with a diagonal mass matrix (1,000 tuning; 4,000 draws, up to 32,000). With --init-from, the pilot's
+never pass, runs with a diagonal mass matrix (1,000 tuning; 4,000 draws, up to 32,000). --min-draws N (v0.1.3) starts
+both ladders at N or more draws, for smaller Monte Carlo error. With --init-from, the pilot's
 chains start at their own posterior draws of an earlier fit (a warm start; Epoch's pilot starts from jittered defaults).
 --sampler nutpie keeps v0.1 and v0.1.1's sampling: nutpie (NUTS with a low-rank-plus-diagonal mass matrix), 4 chains
 of 1,500 tuning and 2,000 kept draws by default. Outputs follow eci.bayesian.fit_bayesian_eci: each draw is mapped to the ECI scale (Claude 3.5 Sonnet = 130,
@@ -34,7 +35,7 @@ standards (no divergences, bulk ESS >= 400, R-hat <= 1.01).
 
 Usage:
     python xci.py DATA_DIR OUT_DIR [--init-from PREVIOUS_OUT_DIR [--init-at-means]] [--sampler epoch|nutpie]
-                  [--chains 4 --cores 4 --tune T --draws N]
+                  [--min-draws N] [--chains 4 --cores 4 --tune T --draws N]
 DATA_DIR is the epoch_capabilities_index/ folder of Epoch's benchmark data (https://epoch.ai/data/benchmark_data.zip);
 its processed_data_for_eci.csv is the fit input, used as is.
 Outputs in OUT_DIR: eci.csv (ECI by model), edi.csv (difficulty, slope, sigma_b and tau_b by benchmark, ECI scale
@@ -58,7 +59,7 @@ from eci.bayesian import (  # noqa: E402
 
 from median_table import herm_a  # noqa: E402
 
-VERSION = "0.1.2"   # code version; the model is XCI v0.1 (likelihood unchanged since v0.1)
+VERSION = "0.1.3"   # code version; the model is XCI v0.1 (likelihood unchanged since v0.1)
 ECI_PUBLIC_COMMIT = "e04929a"  # the eci-public commit this was checked against (setup.sh pins it)
 MU_FLOOR = 1e-12               # clip on the curve: mu in [MU_FLOOR, 1 - MU_FLOOR]
 LAMBDA = 1.0                   # capability noise scales with the slope: logit-scale sd alpha_b^LAMBDA tau_b
@@ -220,12 +221,14 @@ def warm_starts(model, fit_dir, eci_guess, free, chains, seed):
     return starts, picked
 
 
-def epoch_sample(model, *, chains, cores, seed, target_accept, draws=None, tune=None, starts=None, log=print):
+def epoch_sample(model, *, chains, cores, seed, target_accept, draws=None, tune=None, starts=None, min_draws=None,
+                 log=print):
     """eci.bayesian._sample (eci-public e04929a) for the XCI model: the same stages, settings, seeds and convergence
     test, with two differences. Every free variable of this model enters the dense mass matrix and the chains' starting
     points, and the convergence test covers DIAG_VARS (Epoch's list plus tau_b and XCI's hyperparameters). With
     `starts` (one dict per chain), the pilot's chains start there, without jitter. PyMC's own NUTS throughout, as in
     Epoch's environment (eci-public does not install nutpie; when it is installed, PyMC 6 hands plain runs to it).
+    With `min_draws`, each ladder starts at max(its first rung, min_draws) draws (and tops out no lower).
     Returns (trace, stage, attempts): the last run's InferenceData, "pilot" or "cold", and one dict per run."""
     import pymc as pm
     import pytensor.tensor as pt
@@ -259,7 +262,10 @@ def epoch_sample(model, *, chains, cores, seed, target_accept, draws=None, tune=
             rung += 1
 
     def draws_range(default):
-        return default if draws is None else (draws, draws)
+        if draws is not None:
+            return draws, draws
+        lo, hi = default
+        return (lo, hi) if min_draws is None else (max(lo, min_draws), max(hi, min_draws))
 
     def thinned(trace):  # eci.bayesian._thinned_draws over this model's free variables
         post = trace.posterior
@@ -352,6 +358,9 @@ def main():
                     help="tuning draws per chain (epoch: Epoch's per-stage defaults; nutpie: 1500)")
     ap.add_argument("--draws", type=int, default=None,
                     help="draws per chain (epoch: a fixed number instead of Epoch's ladder; nutpie: 2000)")
+    ap.add_argument("--min-draws", type=int, default=None,
+                    help="--sampler epoch: start Epoch's draw ladders at this many draws per chain or more (default: "
+                         "Epoch's, 1,000 for the dense runs and 4,000 for the fallback)")
     ap.add_argument("--target-accept", type=float, default=0.95, help="NUTS target acceptance rate (Epoch: 0.95)")
     ap.add_argument("--seed", type=int, default=20261104)
     ap.add_argument("--progress-every", type=float, default=60.0, metavar="SECONDS",
@@ -392,7 +401,8 @@ def main():
         t0 = t1 = time.time()
         trace, stage, attempts = epoch_sample(model, chains=args.chains, cores=args.cores, seed=args.seed,
                                               target_accept=args.target_accept, draws=args.draws, tune=args.tune,
-                                              starts=starts, log=lambda m: print(m, flush=True))
+                                              starts=starts, min_draws=args.min_draws,
+                                              log=lambda m: print(m, flush=True))
         args.draws, args.tune = int(trace.posterior.sizes["draw"]), attempts[-1]["tune"]
     else:
         import nutpie
@@ -438,7 +448,7 @@ def main():
     diag = dict(model=f"XCI v{VERSION}", divergences=div, min_ess_bulk=float(summ["ess_bulk"].min()),
                 min_ess_tail=float(summ["ess_tail"].min()), max_rhat=float(summ["r_hat"].max()),
                 worst_rhat=str(summ["r_hat"].idxmax()), worst_ess=str(summ["ess_bulk"].idxmin()),
-                chains=args.chains, tune=args.tune, draws=args.draws, sampler=args.sampler,
+                chains=args.chains, tune=args.tune, draws=args.draws, min_draws=args.min_draws, sampler=args.sampler,
                 adaptation="low_rank" if args.sampler == "nutpie" else None, sampler_stage=stage, sampler_runs=attempts,
                 target_accept=args.target_accept, seed=args.seed, init_from=args.init_from,
                 init_draws=picked, max_kappa_x0=kx0, min_anchor_spread=float(spread.min()),
